@@ -55,6 +55,139 @@ func (s *Service) ListAlertRules() ([]*models.AlertRule, error) {
 	return s.db.ListAlertRules()
 }
 
+var validDeviceTypes = map[models.DeviceType]bool{
+	models.DeviceTypeSensor:   true,
+	models.DeviceTypeMotor:    true,
+	models.DeviceTypeSwitch:   true,
+	models.DeviceTypeTerminal: true,
+}
+
+var validSeverities = map[models.SeverityLevel]bool{
+	models.SeverityLow:      true,
+	models.SeverityMedium:   true,
+	models.SeverityHigh:     true,
+	models.SeverityCritical: true,
+}
+
+var validTriggerTypes = map[string]bool{
+	"threshold": true,
+	"timeout":   true,
+}
+
+func ValidateDeviceType(dt models.DeviceType) error {
+	if dt == "" {
+		return fmt.Errorf("device_type 不能为空")
+	}
+	if !validDeviceTypes[dt] {
+		return fmt.Errorf("无效的 device_type: %s，可选值: sensor, motor, switch, terminal", dt)
+	}
+	return nil
+}
+
+func ValidateSeverity(sev models.SeverityLevel) error {
+	if sev == "" {
+		return fmt.Errorf("severity 不能为空")
+	}
+	if !validSeverities[sev] {
+		return fmt.Errorf("无效的 severity: %s，可选值: low, medium, high, critical", sev)
+	}
+	return nil
+}
+
+func ValidateTriggerType(tt string) error {
+	if tt == "" {
+		return fmt.Errorf("trigger_type 不能为空")
+	}
+	if !validTriggerTypes[tt] {
+		return fmt.Errorf("无效的 trigger_type: %s，可选值: threshold, timeout", tt)
+	}
+	return nil
+}
+
+func (s *Service) GetAlertRule(id int64) (*models.AlertRule, error) {
+	return s.db.GetAlertRuleByID(id)
+}
+
+func (s *Service) CreateAlertRule(r *models.AlertRule) (*models.AlertRule, error) {
+	if err := ValidateDeviceType(r.DeviceType); err != nil {
+		return nil, err
+	}
+	if err := ValidateSeverity(r.Severity); err != nil {
+		return nil, err
+	}
+	if err := ValidateTriggerType(r.TriggerType); err != nil {
+		return nil, err
+	}
+	if r.Message == "" {
+		return nil, fmt.Errorf("message 不能为空")
+	}
+	existing, err := s.db.GetAlertRuleByDeviceTypeAndTrigger(r.DeviceType, r.TriggerType)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, fmt.Errorf("告警规则已存在: 设备类型=%s, 触发类型=%s (ID=%d)，请使用修改接口", r.DeviceType, r.TriggerType, existing.ID)
+	}
+	if err := s.db.CreateAlertRule(r); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (s *Service) UpdateAlertRule(id int64, severity models.SeverityLevel, message string, enabled *bool) (*models.AlertRule, error) {
+	existing, err := s.db.GetAlertRuleByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, fmt.Errorf("告警规则不存在: ID=%d", id)
+	}
+	if severity != "" {
+		if err := ValidateSeverity(severity); err != nil {
+			return nil, err
+		}
+		existing.Severity = severity
+	}
+	if message != "" {
+		existing.Message = message
+	}
+	if enabled != nil {
+		existing.Enabled = *enabled
+	}
+	if err := s.db.UpdateAlertRule(existing); err != nil {
+		return nil, err
+	}
+	return existing, nil
+}
+
+func (s *Service) SetAlertRuleEnabled(id int64, enabled bool) (*models.AlertRule, error) {
+	existing, err := s.db.GetAlertRuleByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, fmt.Errorf("告警规则不存在: ID=%d", id)
+	}
+	if existing.Enabled == enabled {
+		return existing, nil
+	}
+	if err := s.db.SetAlertRuleEnabled(id, enabled); err != nil {
+		return nil, err
+	}
+	return s.db.GetAlertRuleByID(id)
+}
+
+func (s *Service) DeleteAlertRule(id int64) error {
+	existing, err := s.db.GetAlertRuleByID(id)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return fmt.Errorf("告警规则不存在: ID=%d", id)
+	}
+	return s.db.DeleteAlertRule(id)
+}
+
 func (s *Service) ReportInspection(planID int64, rawValue float64, operator, note string, reportedAt time.Time) (*models.InspectionRecord, *models.Alert, error) {
 	plan, err := s.db.GetPlan(planID)
 	if err != nil {

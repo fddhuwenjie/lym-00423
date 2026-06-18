@@ -498,3 +498,121 @@ func (db *DB) GetAlertRule(deviceType models.DeviceType, triggerType string) (*m
 	r.Enabled = enabled == 1
 	return r, nil
 }
+
+func (db *DB) GetAlertRuleByID(id int64) (*models.AlertRule, error) {
+	row := db.QueryRow(`SELECT id, device_type, severity, trigger_type, message, enabled, created_at FROM alert_rules WHERE id=?`, id)
+	r := &models.AlertRule{}
+	var enabled int
+	err := row.Scan(&r.ID, &r.DeviceType, &r.Severity, &r.TriggerType, &r.Message, &enabled, &r.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.Enabled = enabled == 1
+	return r, nil
+}
+
+func (db *DB) GetAlertRuleByDeviceTypeAndTrigger(deviceType models.DeviceType, triggerType string) (*models.AlertRule, error) {
+	row := db.QueryRow(`SELECT id, device_type, severity, trigger_type, message, enabled, created_at FROM alert_rules WHERE device_type=? AND trigger_type=?`, deviceType, triggerType)
+	r := &models.AlertRule{}
+	var enabled int
+	err := row.Scan(&r.ID, &r.DeviceType, &r.Severity, &r.TriggerType, &r.Message, &enabled, &r.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.Enabled = enabled == 1
+	return r, nil
+}
+
+func (db *DB) CreateAlertRule(r *models.AlertRule) error {
+	now := time.Now()
+	r.CreatedAt = now
+	enabledInt := 0
+	if r.Enabled {
+		enabledInt = 1
+	}
+	res, err := db.Exec(
+		`INSERT INTO alert_rules(device_type, severity, trigger_type, message, enabled, created_at) VALUES(?,?,?,?,?,?)`,
+		r.DeviceType, r.Severity, r.TriggerType, r.Message, enabledInt, now,
+	)
+	if err != nil {
+		return fmt.Errorf("insert alert rule: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	r.ID = id
+	return nil
+}
+
+func (db *DB) UpdateAlertRule(r *models.AlertRule) error {
+	enabledInt := 0
+	if r.Enabled {
+		enabledInt = 1
+	}
+	result, err := db.Exec(
+		`UPDATE alert_rules SET severity=?, message=?, enabled=? WHERE id=?`,
+		r.Severity, r.Message, enabledInt, r.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update alert rule: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return fmt.Errorf("alert rule not found")
+	}
+	fresh, err := db.GetAlertRuleByID(r.ID)
+	if err != nil {
+		return err
+	}
+	if fresh != nil {
+		r.DeviceType = fresh.DeviceType
+		r.TriggerType = fresh.TriggerType
+		r.CreatedAt = fresh.CreatedAt
+		r.Enabled = fresh.Enabled
+	}
+	return nil
+}
+
+func (db *DB) SetAlertRuleEnabled(id int64, enabled bool) error {
+	enabledInt := 0
+	if enabled {
+		enabledInt = 1
+	}
+	result, err := db.Exec(`UPDATE alert_rules SET enabled=? WHERE id=?`, enabledInt, id)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return fmt.Errorf("alert rule not found")
+	}
+	return nil
+}
+
+func (db *DB) DeleteAlertRule(id int64) error {
+	result, err := db.Exec(`DELETE FROM alert_rules WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return fmt.Errorf("alert rule not found")
+	}
+	return nil
+}

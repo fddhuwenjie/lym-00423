@@ -7,6 +7,7 @@ import (
 	"inspection-center/service"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -101,6 +102,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/alerts", h.alerts)
 	mux.HandleFunc("/api/alerts/", h.alertByID)
 	mux.HandleFunc("/api/alert-rules", h.alertRules)
+	mux.HandleFunc("/api/alert-rules/", h.alertRuleByID)
 	mux.HandleFunc("/api/inspect", h.reportInspection)
 	mux.HandleFunc("/api/check-timeouts", h.checkTimeouts)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -522,14 +524,131 @@ func splitByte(s string, b byte) []string {
 }
 
 func (h *Handler) alertRules(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		list, err := h.svc.ListAlertRules()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
+	case http.MethodPost:
+		var rl models.AlertRule
+		if err := decodeJSON(r, &rl); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		created, err := h.svc.CreateAlertRule(&rl)
+		if err != nil {
+			if strings.Contains(err.Error(), "已存在") {
+				writeError(w, http.StatusConflict, err)
+			} else if strings.Contains(err.Error(), "无效") || strings.Contains(err.Error(), "不能为空") {
+				writeError(w, http.StatusBadRequest, err)
+			} else {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
+		writeJSON(w, http.StatusCreated, created)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
+	}
+}
+
+type UpdateAlertRuleRequest struct {
+	Severity models.SeverityLevel `json:"severity"`
+	Message  string               `json:"message"`
+	Enabled  *bool                `json:"enabled,omitempty"`
+}
+
+type ToggleAlertRuleRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+func (h *Handler) alertRuleByID(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path[len("/api/alert-rules/"):]
+	parts := splitPath(path)
+	if len(parts) < 1 {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid path"))
+		return
+	}
+	id, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid id"))
+		return
+	}
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			rl, err := h.svc.GetAlertRule(id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			if rl == nil {
+				writeError(w, http.StatusNotFound, fmt.Errorf("not found"))
+				return
+			}
+			writeJSON(w, http.StatusOK, rl)
+		case http.MethodPut:
+			var req UpdateAlertRuleRequest
+			if err := decodeJSON(r, &req); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			updated, err := h.svc.UpdateAlertRule(id, req.Severity, req.Message, req.Enabled)
+			if err != nil {
+				if strings.Contains(err.Error(), "不存在") {
+					writeError(w, http.StatusNotFound, err)
+				} else if strings.Contains(err.Error(), "无效") {
+					writeError(w, http.StatusBadRequest, err)
+				} else {
+					writeError(w, http.StatusInternalServerError, err)
+				}
+				return
+			}
+			writeJSON(w, http.StatusOK, updated)
+		case http.MethodDelete:
+			if err := h.svc.DeleteAlertRule(id); err != nil {
+				if strings.Contains(err.Error(), "不存在") {
+					writeError(w, http.StatusNotFound, err)
+				} else {
+					writeError(w, http.StatusInternalServerError, err)
+				}
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+		default:
+			writeError(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
+		}
+		return
+	}
+	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
 		return
 	}
-	list, err := h.svc.ListAlertRules()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
+	switch parts[1] {
+	case "enable":
+		var req ToggleAlertRuleRequest
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if req.Enabled == nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("enabled 不能为空"))
+			return
+		}
+		rl, err := h.svc.SetAlertRuleEnabled(id, *req.Enabled)
+		if err != nil {
+			if strings.Contains(err.Error(), "不存在") {
+				writeError(w, http.StatusNotFound, err)
+			} else {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, rl)
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown action"))
 	}
-	writeJSON(w, http.StatusOK, list)
 }
