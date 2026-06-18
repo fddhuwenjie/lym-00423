@@ -1,0 +1,5 @@
+inspection-center
+*.db
+*.sqlite
+*.sqlite3
+*.log
